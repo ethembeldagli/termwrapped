@@ -152,6 +152,10 @@ def block_duration(block) -> float:
         return 1.0
     if kind == "list":
         return 0.12 * len(block[1]) + 0.1
+    if kind == "quiz":
+        return 0.6
+    if kind == "counter":
+        return 4.5
     return 0.0
 
 
@@ -287,6 +291,63 @@ def render_block(block, p: float, width: int, height: int, theme) -> list[list]:
             dots = " " + "·" * (inner - text_width(label) - text_width(value) - 2) + " "
             out.append([(label, dim, False), (dots, lerp(dim, theme[1], 0.6), False), (value, WHITE, True)])
         return out
+
+    if kind == "counter":
+        # Counts up with acceleration (slow start, fast finish). The title is
+        # looked up from the tier the count has reached, and it grows too:
+        # small text at first, pixel letters from the third tier on.
+        _, total, unit, tiers = block
+        eased = max(0.0, min(1.0, p)) ** 1.8
+        shown = round(total * eased) if p >= 1 else int(total * eased)
+        tier = max(i for i, (lo, _) in enumerate(tiers) if shown >= lo)
+        title = tiers[tier][1]
+        if tier < 2:
+            title_rows = render_block(("text", title, "title"), 1.0, width, height, theme)
+        else:
+            title_rows = render_block(("word", title), 1.0, width, height, theme)
+        out = [[]] + title_rows + [[]]
+        out += render_block(("number", shown, unit), 1.0, width, height, theme)
+        out.append([])
+        if tier + 1 < len(tiers):
+            lo, nxt = tiers[tier][0], tiers[tier + 1]
+            bar_w = min(40, max(10, width - 12))
+            full = int(bar_w * (shown - lo) / (nxt[0] - lo))
+            out.append([("█" * full, lerp(accent, WHITE, 0.2), True), ("░" * (bar_w - full), dim, False)])
+            out.append([(f"{nxt[0] - shown}{unit} to {nxt[1].lower()}", dim, False)])
+        else:
+            out.append([("top tier. respect.", quip, True)])
+        return out
+
+    if kind == "quiz":
+        _, question, options, correct, state = block
+        picked = state["picked"]
+        out = [[(clip(question, width - 4), WHITE, True)], []]
+        # Every option row gets the same width (the mark slot is always there),
+        # so the rows line up even though each row is centred on its own.
+        # A tick box per option: [x] is what you picked, then ✔/✘ shows the result.
+        labels = [
+            f"{'[x]' if picked == i else '[ ]'}  {i + 1}   {clip(str(o), 40)}"
+            for i, o in enumerate(options)
+        ]
+        col = max(text_width(l) for l in labels)
+        for i, label in enumerate(labels):
+            if picked is None:
+                colour, mark = WHITE, " "
+            elif i == correct:
+                colour, mark = lerp(accent, WHITE, 0.3), "✔"
+            elif i == picked:
+                colour, mark = dim, "✘"
+            else:
+                colour, mark = dim, " "
+            text = label + " " * (col - text_width(label)) + "  " + mark
+            out.append([(text, colour, i == correct and picked is not None)])
+        out.append([])
+        if picked is None:
+            out.append([("1, 2 or 3 to answer", dim, False)])
+        else:
+            verdict = "Spot on." if picked == correct else f"Nope, it was {options[correct]}."
+            out.append([(verdict, quip, True)])
+        return out
     return []
 
 
@@ -300,7 +361,7 @@ def layout(slide: Slide, t: float, width: int, height: int) -> list[list]:
     for block in slide.blocks:
         dur = block_duration(block)
         if t < clock:
-            if block[0] in ("number", "word", "bars", "list"):
+            if block[0] in ("number", "word", "bars", "list", "quiz", "counter"):
                 # Reserve space so the layout doesn't jump when it appears.
                 rows += [[]] * len(render_block(block, 1.0, width, height, theme))
             else:
@@ -400,6 +461,8 @@ def _read_key(fd: int, timeout: float) -> str | None:
         return "back"
     if data in (b"q", b"Q", b"\x03", b"\x1b"):
         return "quit"
+    if data in (b"1", b"2", b"3"):
+        return f"pick:{data.decode()}"
     return "next"
 
 
@@ -427,6 +490,12 @@ def play(slides: list[Slide], auto: float | None = None) -> None:
                 key = "next"
             if key == "quit":
                 break
+            if key and key.startswith("pick:"):
+                # Answers only count on a quiz slide, once the animation has finished.
+                quiz = next((b for b in slide.blocks if b[0] == "quiz"), None)
+                if quiz and done and quiz[4]["picked"] is None:
+                    quiz[4]["picked"] = int(key[5:]) - 1
+                key = None
             if key == "next":
                 if not done:
                     start = time.monotonic() - dur  # finish the animation first
@@ -463,3 +532,11 @@ def print_plain(slides: list[Slide]) -> None:
             elif kind == "list":
                 for label, value in block[1]:
                     print(f"  {label:<28} {value}")
+            elif kind == "counter":
+                tier_title = [t for lo, t in block[3] if block[1] >= lo][-1]
+                print(f"  >> {_fmt_number(block[1], block[2])}  ({tier_title})")
+            elif kind == "quiz":
+                _, question, options, correct, _state = block
+                print(f"  {question}")
+                for i, option in enumerate(options, 1):
+                    print(f"    {i}. {option}{'  (answer)' if i - 1 == correct else ''}")

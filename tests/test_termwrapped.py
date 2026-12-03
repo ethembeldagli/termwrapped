@@ -130,5 +130,41 @@ class Parsers(unittest.TestCase):
         self.assertEqual(d["a"]["b"]["quote"], 'say "hi"')
 
 
+    def test_app_launches(self):
+        from termwrapped import apps
+        self.assertEqual(apps.app_name("xdg-terminal-exec --dir=/home/x"), "Terminal")
+        self.assertEqual(apps.app_name("xdg-terminal-exec -e bash"), "Terminal")
+        self.assertEqual(apps.app_name("xdg-terminal-exec --app-id=org.x -e claude --auto"), "claude")
+        self.assertEqual(apps.app_name("gtk-launch falschspieler.desktop"), "falschspieler")
+        self.assertEqual(apps.app_name("/usr/bin/chromium"), "chromium")
+        self.assertIsNone(apps.app_name("udiskie --tray"))
+        lines = "\n".join([
+            "1788000000.5 host uwsm_app-daemon[1]: received: app -- nautilus --new-window",
+            "1788000001.5 host uwsm_app-daemon[1]: received: app -- nautilus",
+            "1788000002.5 host uwsm_app-daemon[1]: received: app -- udiskie --tray",
+            "1788000003.5 host other[2]: something else",
+        ])
+        st = apps.parse(lines, dt_year(1788000000))
+        self.assertEqual(st.launches["nautilus"], 2)
+        self.assertNotIn("udiskie", st.launches)
+        self.assertIsNone(apps.parse("", 2026))
+
+    def test_quiz_slide_answers(self):
+        from termwrapped import tui
+        from termwrapped.insights import Slide
+        s = Slide("GUESS", "violet").quiz("Q?", ["a", "b", "c"], 1)
+        block = s.blocks[0]
+        block[4]["picked"] = 0
+        theme = tuple(tui.hex_rgb(c) for c in tui.THEMES["violet"])
+        rows = tui.render_block(block, 1.0, 60, 20, theme)
+        text = "".join(seg[0] for row in rows for seg in row)
+        self.assertIn("Nope, it was b.", text)
+
+
+def dt_year(ts):
+    import datetime as dt
+    return dt.datetime.fromtimestamp(ts).year
+
+
 if __name__ == "__main__":
     unittest.main()
