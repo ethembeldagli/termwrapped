@@ -11,7 +11,7 @@ import sys
 import time
 import traceback
 
-from termwrapped import __version__, card, games, gitstats, insights, packages, shell, system, tui
+from termwrapped import __version__, activity, apps, card, games, gitstats, insights, packages, shell, system, tui
 
 
 def _default_name() -> str:
@@ -89,6 +89,9 @@ def main(argv: list[str] | None = None) -> int:
     git = steps.run("counting your commits", lambda: gitstats.collect(year, args.email, args.repos or None), args.debug)
     pk = steps.run("checking package managers", lambda: packages.collect(year), args.debug)
     gm = steps.run("looking for games", lambda: games.collect(year), args.debug)
+    ap = steps.run("counting the apps you opened", lambda: apps.collect(year), args.debug)
+    act = steps.run("measuring time switched on", lambda: activity.collect(year), args.debug)
+    unused = steps.run("checking installed apps", lambda: apps.unused_installed(ap.launches) if ap else None, args.debug)
     si = steps.run("inspecting the machine", lambda: system.collect(year), args.debug) or system.SystemInfo()
 
     if args.json:
@@ -98,13 +101,15 @@ def main(argv: list[str] | None = None) -> int:
             "git": git.to_dict() if git else None,
             "packages": pk.to_dict() if pk else None,
             "games": gm.to_dict() if gm else None,
+            "apps": ap.to_dict() if ap else None,
+            "activity": act.to_dict() if act else None,
             "system": si.to_dict(),
         }
         print(json.dumps(data, indent=2, default=str))
         return 0
 
     name = "" if args.anon else (args.name or _default_name())
-    wrapped = insights.build(year, name, sh, git, gm, pk, si)
+    wrapped = insights.build(year, name, sh, git, gm, pk, si, ap, act, unused)
 
     card_path = None
     if not args.no_card:

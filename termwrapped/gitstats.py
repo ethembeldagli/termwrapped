@@ -55,6 +55,7 @@ class GitStats:
     swears: int = 0
     longest_streak: int = 0
     top_repo: str = ""
+    top_repo_commits: int = 0
 
     @property
     def night_commits(self) -> int:
@@ -189,6 +190,6 @@ def collect(year: int, extra_emails: list[str], roots: list[str] | None = None) 
                 if lang:
                     st.languages[lang] += 1
     st.repos_active = len(per_repo)
-    st.top_repo = per_repo.most_common(1)[0][0] if per_repo else ""
+    st.top_repo, st.top_repo_commits = per_repo.most_common(1)[0] if per_repo else ("", 0)
     st.longest_streak = _streak(set(st.days))
     return st

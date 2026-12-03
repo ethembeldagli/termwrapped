@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import random
 from dataclasses import dataclass, field
 
 # Each theme: background top, background bottom, accent, accent 2.
@@ -44,9 +45,29 @@ class Slide:
         self.blocks.append(("list", rows))
         return self
 
+    def quiz(self, question: str, options: list[str], correct: int) -> "Slide":
+        # The last item is the player's answer, filled in by the TUI (None until picked).
+        self.blocks.append(("quiz", question, options, correct, {"picked": None}))
+        return self
+
+    def counter(self, total: float, unit: str, tiers: list[tuple[float, str]]) -> "Slide":
+        self.blocks.append(("counter", total, unit, tiers))
+        return self
+
     def gap(self) -> "Slide":
         self.blocks.append(("gap",))
         return self
+
+
+# Titles for the "how long did you stay" counter: (hours reached, title).
+HOURS_TIERS = [
+    (0, "Just visiting"),
+    (50, "Getting comfortable"),
+    (150, "Regular"),
+    (300, "Basically lives here"),
+    (500, "Home is the laptop"),
+    (800, "Who needs sleep"),
+]
 
 
 @dataclass
@@ -162,6 +183,40 @@ def score_archetypes(sh, git, games, pkgs) -> list[tuple[float, str]]:
     return sorted(((v, k) for k, v in scores.items()), reverse=True)
 
 
+
+# The five "user types" from the animated breakdown: (title, tagline, theme).
+PERSONAS = {
+    "gamer": ("The Gamer", "Frame rate first, sleep second.", "violet"),
+    "vibecoder": ("The Vibe Coder", "You describe it, the AI types it, you say looks good.", "night"),
+    "programmer": ("The Programmer", "You read the error message. Then you fix the error.", "forest"),
+    "server": ("The Server", "Always on. Rarely rebooted. Quietly running everything.", "ocean"),
+    "admin": ("The Admin", "Root access, used wisely. Mostly.", "ember"),
+}
+AI_APPS = {"claude", "codex", "cursor", "aider", "ollama"}
+ADMIN_CMDS = {"systemctl", "journalctl", "ujust", "rpm-ostree", "bootc"}
+
+
+def score_personas(sh, git, games, apps, activity) -> list[tuple[int, str]]:
+    """Percent per user type, from the same data the other slides use. 100 = clearly that."""
+    raw: dict[str, float] = {k: 0.0 for k in PERSONAS}
+    if games and games.hours:
+        raw["gamer"] = games.hours / 200
+    ai_cmds = sum(sh.ai.values()) if sh else 0
+    ai_apps = sum(apps.launches[a] for a in AI_APPS) if apps else 0
+    raw["vibecoder"] = (ai_cmds + ai_apps) / 200
+    commits = git.commits if git else 0
+    builds = sh.builds if sh else 0
+    editors = sum(sh.editors.values()) if sh else 0
+    raw["programmer"] = (commits + builds + editors) / 400
+    hours = activity.total_hours if activity else 0
+    # Longest run of days switched on: the boot span would count sleep too, so use activity.
+    streak = activity.longest_streak() if activity else None
+    raw["server"] = (hours / 500 + (streak[0] if streak else 0) / 14) / 2
+    admin = (sum(sh.programs[c] for c in ADMIN_CMDS) if sh else 0)
+    raw["admin"] = ((sh.sudo + sh.pkg_cmds + admin) / 300) if sh else 0
+    return sorted(((min(100, round(v * 100)), k) for k, v in raw.items()), reverse=True)
+
+
 @dataclass
 class Wrapped:
     year: int
@@ -176,7 +231,8 @@ class Wrapped:
     host: str = "linux"
 
 
-def build(year: int, name: str, sh, git, games, pkgs, sysinfo) -> Wrapped:
+def build(year: int, name: str, sh, git, games, pkgs, sysinfo, apps=None,
+          activity=None, unused=None) -> Wrapped:
     slides: list[Slide] = []
     tiles: list[tuple[str, str]] = []
     when = f"in {year}" if (sh and sh.filtered_to_year) else "in your shell history"
@@ -390,6 +446,83 @@ def build(year: int, name: str, sh, git, games, pkgs, sysinfo) -> Wrapped:
         slides.append(s)
         tiles.append(("hours gaming", f"{hours:,}h"))
 
+    # --- apps (from app launches in the user journal)
+    if apps and apps.total:
+        top_apps = apps.top(3)
+        if len(top_apps) == 3:
+            # Quiz first, so the answer is not shown before the question.
+            # Shuffled with a fixed seed: the same year always gets the same order.
+            options = [n for n, _ in top_apps]
+            random.Random(f"{year}-apps").shuffle(options)
+            s = Slide("GUESS THE APP", "violet")
+            s.quiz("Which app did you launch most?", options, options.index(top_apps[0][0]))
+            slides.append(s)
+        s = Slide("APPS YOU OPENED", "steel").text("Your top apps", "title").gap()
+        s.bars([(n, c) for n, c in top_apps], "×")
+        s.gap().text(f"{apps.total:,} launches in total", "dim")
+        since = dt.datetime.fromtimestamp(apps.first)
+        s.text(f"tracked since {since:%b} {since.day}", "dim")
+        slides.append(s)
+        tiles.append(("most launched app", top_apps[0][0]))
+
+    # --- how long you stayed (animated counter)
+    if activity and activity.days_tracked:
+        s = Slide("HOW LONG YOU STAYED", "forest")
+        s.counter(round(activity.total_hours), "h", HOURS_TIERS)
+        slides.append(s)
+
+    # --- switched on (from journal activity)
+    if activity and activity.days_tracked:
+        streak = activity.longest_streak()
+        day, day_hours = activity.longest_day()
+        d = dt.date.fromisoformat(day)
+        s = Slide("SWITCHED ON", "forest").text("You were switched on for", "title")
+        s.number(round(activity.total_hours), "h").gap()
+        s.text(f"across {activity.days_tracked} days", "dim").gap()
+        rows = [("longest day", f"{d:%b} {d.day} · {day_hours:.1f}h")]
+        if streak:
+            n, a, b = streak
+            rows.append(("longest streak", f"{n} days in a row"))
+        rows.append(("days you turned it on", f"{len(activity.active_days())}"))
+        s.rows(rows).gap()
+        n = streak[0] if streak else 0
+        s.text(
+            "Basically never off. Charger on the sofa." if n >= 14 else
+            "Streaks like that need a good desk setup." if n >= 5 else
+            "You turn it on and off like a light switch.",
+            "quip",
+        )
+        slides.append(s)
+
+    # --- apps you installed but never opened
+    if unused:
+        s = Slide("NEVER OPENED", "candy").text("Installed, never opened", "title")
+        s.number(len(unused)).text("apps" if len(unused) != 1 else "app", "body").gap()
+        s.rows([(name, "0×") for name in unused[:6]])
+        if len(unused) > 6:
+            s.text(f"…and {len(unused) - 6} more", "dim")
+        s.gap().text(
+            "Digital window shopping." if len(unused) >= 15 else
+            "Only a few. Respectable.",
+            "quip",
+        )
+        slides.append(s)
+
+    # --- commits (from git)
+    if git and git.commits:
+        s = Slide("COMMITS", "toxic").text("Your commits", "title").number(git.commits).gap()
+        rows = []
+        if git.top_repo:
+            rows.append(("most commits in one repo", f"{git.top_repo} ({git.top_repo_commits})"))
+        if git.days:
+            busiest, count = git.days.most_common(1)[0]
+            bd = dt.date.fromisoformat(busiest)
+            rows.append(("busiest day", f"{bd:%b} {bd.day} · {count} commits"))
+        if rows:
+            s.rows(rows).gap()
+        s.text("Committed like it's your job." if git.commits >= 200 else "Small steps, steady hands.", "quip")
+        slides.append(s)
+
     # --- machine
     rows = [("distro", sysinfo.distro), ("kernel", sysinfo.kernel.split("-")[0])]
     if desktop:
@@ -410,6 +543,18 @@ def build(year: int, name: str, sh, git, games, pkgs, sysinfo) -> Wrapped:
     else:
         s.text("Thanks for not distro-hopping. Probably.", "quip")
     slides.append(s)
+
+    # --- user type (animated breakdown, then the reveal)
+    scores = score_personas(sh, git, games, apps, activity)
+    if scores and scores[0][0] > 0:
+        s = Slide("WHAT KIND OF USER ARE YOU", "night").text("The breakdown", "title").gap()
+        s.bars([(PERSONAS[k][0], pct) for pct, k in scores], "%")
+        slides.append(s)
+        pct, key = scores[0]
+        title, tagline, theme = PERSONAS[key]
+        s = Slide("YOU ARE", theme).text("You are", "title").gap().word(title.upper()).gap()
+        s.text(tagline, "body").gap().text(f"{pct}% of the signals point here", "dim")
+        slides.append(s)
 
     # --- personality
     ranked = score_archetypes(sh, git, games, pkgs)
